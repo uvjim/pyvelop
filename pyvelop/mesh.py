@@ -58,11 +58,11 @@ from .mesh_attribute import AttributeAction, AttributeAuditEntry, MeshAttribute
 from .mesh_entity import (
     DeviceEntity,
     EntityDataProperties,
-    MeshSerialiser,
     NodeEntity,
     NodeType,
 )
 from .redaction import redact
+from .serialization import MeshSerialiser
 from .timeouts import poll_with_yield
 
 # endregion

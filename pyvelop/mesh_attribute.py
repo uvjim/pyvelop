@@ -3,70 +3,18 @@
 # region #-- imports --#
 from __future__ import annotations
 
-import datetime as dt
-import enum
-import inspect
 import logging
-from collections.abc import Iterable, Iterator, Mapping, Sized
+from collections.abc import Iterable, Iterator, Sized
 from dataclasses import dataclass, field
 from enum import StrEnum, auto
-from typing import Any, cast
+from typing import Any
 
 from .action_registry import ActionKey
+from .serialization import JSONValue, MeshSerialiser
 
 # endregion
 
 _LOGGER = logging.getLogger(__name__)
-
-JSONPrimitive = str | int | float | bool | None
-JSONValue = JSONPrimitive | list["JSONValue"] | dict[str, "JSONValue"]
-
-
-def to_jsonable(obj: Any, *, include_audit: bool = False) -> JSONValue:
-    """Convert an arbitrary object to a structure json.dumps can handle.
-
-    :param obj: the item to make safe for json encoding
-    :param include_audit: `True` to include the audit information in the return
-    :return:
-    """
-
-    # basic JSON types
-    if obj is None or isinstance(obj, (str, int, float, bool)):
-        return obj
-
-    # datetime
-    if isinstance(obj, dt.datetime):
-        return obj.isoformat()
-
-    # enums
-    if isinstance(obj, enum.Enum):
-        val = obj.value
-        return val if isinstance(val, (str, int, float, bool, type(None))) else repr(obj)
-
-    # to_dict
-    if hasattr(obj, "to_dict") and callable(getattr(obj, "to_dict", None)):
-        meth = cast(Any, obj).to_dict
-        if "include_audit" in inspect.signature(meth).parameters:
-            return meth(include_audit=include_audit)
-        return meth()
-
-    # mappings
-    if isinstance(obj, Mapping):
-        return {str(k): to_jsonable(v, include_audit=include_audit) for k, v in obj.items()}
-
-    # lists/tuples
-    if isinstance(obj, (list, tuple)):
-        return [to_jsonable(v, include_audit=include_audit) for v in obj]
-
-    # other iterables -> best-effort to list
-    if isinstance(obj, Iterable) and not isinstance(obj, (str, bytes, bytearray)):
-        try:
-            return [to_jsonable(v, include_audit=include_audit) for v in obj]
-        except TypeError:
-            return repr(obj)
-
-    # last resort
-    return repr(obj)
 
 
 class AttributeAction(StrEnum):
@@ -78,7 +26,7 @@ class AttributeAction(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
-class AttributeAuditEntry[PropType]:
+class AttributeAuditEntry[PropType](MeshSerialiser):
     """Representation of an audit log entry.
 
     :param index: item number to set if the audit entry relates to an item in a list.
@@ -92,24 +40,17 @@ class AttributeAuditEntry[PropType]:
     value: PropType
     kind: AttributeAction = field(default=AttributeAction.INIT, kw_only=True)
 
-    def to_dict(self) -> dict[str, Any]:
-        """Return a dictionary representation of the object.
+    _EXPORT_PROPERTIES = ("index", "source", "value", "type")
 
-        :return: dictionary representation of the object.
-        """
+    @property
+    def type(self) -> str:
+        """Return the serialized audit action name."""
 
-        ret: dict[str, Any] = {
-            "index": self.index,
-            "source": str(self.source),
-            "value": self.value,
-            "type": self.kind.value,
-        }
-
-        return ret
+        return self.kind.value
 
 
 @dataclass(frozen=True, slots=True)
-class MeshAttribute[PropType]:
+class MeshAttribute[PropType](MeshSerialiser):
     """Base representation of an attribute."""
 
     value: PropType
@@ -164,9 +105,9 @@ class MeshAttribute[PropType]:
 
         if include_audit:
             ret: dict[str, JSONValue] = {
-                "value": to_jsonable(self.value, include_audit=include_audit),
-                "audit": [to_jsonable(entry.to_dict(), include_audit=include_audit) for entry in self.audit],
+                "value": self._serialise(self.value, include_audit=include_audit),
+                "audit": [self._serialise(entry, include_audit=include_audit) for entry in self.audit],
             }
             return ret
 
-        return to_jsonable(self.value, include_audit=include_audit)
+        return self._serialise(self.value, include_audit=include_audit)
