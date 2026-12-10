@@ -901,20 +901,50 @@ class MeshEntity(ABC):
         return ({adi_key: connection_type}, tuple(audit_history))
 
     def _derive_adi_guest_network(
-        self, adapter_index: int, device_info: dict[str, Any] | None
+        self,
+        adapter_index: int,
+        node_network_connection_info: dict[str, Any] | None,
+        node_wireless_connection_info: dict[str, Any],
     ) -> tuple[dict[str, Any], tuple[AttributeAuditEntry, ...]]:
         """Derive whether the adapter uses the guest network.
 
         :param adapter_index: Zero-based index of the adapter being processed.
-        :param device_info: Matching device connection details, if available.
+        :param node_network_connection_info: Matching network connection details, if available.
+        :param node_wireless_connection_info: Matching wireless connection details, if available.
         :return: The guest-network state and its audit entries.
         """
 
         audit_history: list[AttributeAuditEntry] = []
-        guest_network: bool | None = device_info.get("isGuest") if device_info else None
-        guest_ret = {"guest_network": guest_network}
-        audit_history.append(AttributeAuditEntry("GET_DEVICES", guest_ret, index=adapter_index))
-        return (guest_ret, tuple(audit_history))
+        is_guest: bool | None = None
+        ret: dict[str, bool | None] = {"guest_network": is_guest}
+
+        # from node wireless connection info
+        props_wifi: dict[str, Any] = {}
+        if node_wireless_connection_info:
+            wifi_info: dict[str, Any] = node_wireless_connection_info.get("wireless", {})
+            is_guest = wifi_info.get("isGuest")
+            props_wifi["guest_network"] = is_guest
+            audit_history.append(
+                AttributeAuditEntry(
+                    "GET_NODE_WIRELESS_CONNECTIONS", props_wifi, index=adapter_index, kind=AttributeAction.INIT
+                )
+            )
+            ret.update(props_wifi)
+
+        # override from node network connections
+        if node_network_connection_info:
+            props_nnc: dict[str, Any] = {}
+            is_guest = node_network_connection_info.get("wireless", {}).get("isGuest")
+            if is_guest != ret.get("guest_network"):
+                props_nnc["guest_network"] = is_guest
+                audit_history.append(
+                    AttributeAuditEntry(
+                        "GET_NETWORK_CONNECTIONS", props_nnc, index=adapter_index, kind=AttributeAction.REPLACE
+                    )
+                )
+                ret.update(props_nnc)
+
+        return (ret, tuple(audit_history))
 
     def _derive_adi_ip_details(
         self, adapter_index: int, device_info: dict[str, Any]
@@ -1171,7 +1201,7 @@ class MeshEntity(ABC):
         derivations: list[tuple[Callable[..., tuple[Any, tuple[AttributeAuditEntry, ...]]], tuple[Any, ...]]] = [
             (self._derive_adi_wireless_information, (index, adapter_info, nnc, wifi_conn_info)),
             (self._derive_adi_ip_details, (index, get_devices_connections)),
-            (self._derive_adi_guest_network, (index, get_device_details)),
+            (self._derive_adi_guest_network, (index, nnc, wifi_conn_info)),
             (self._derive_adi_reservation, (index, reservation_info)),
             (
                 self._derive_adi_connected_state,
