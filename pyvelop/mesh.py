@@ -147,8 +147,24 @@ class SpeedtestStatus(StrEnum):
     UNKNOWN = auto()
 
 
-class MeshCapability:
+class MeshCapability(MeshSerialiser):
     """Representation of the capabilities implemented by this module."""
+
+    _EXPORT_PROPERTIES = tuple(
+        {
+            "action_version",
+            "action_uri",
+            "can_run",
+            "implemented_versions",
+            "is_fallback_action",
+            "is_fallback_service",
+            "is_valid",
+            "last_execute_utc",
+            "remaining_rate_limit",
+            "service_versions",
+            "supported",
+        }
+    )
 
     def __init__(
         self,
@@ -168,6 +184,7 @@ class MeshCapability:
         self._implemented_versions: tuple[int, ...] = implemented_versions
         self._is_fallback_action: bool = False
         self._is_fallback_service: bool = False
+        self._supported: bool | None = None
         self._is_valid: bool | None = None
         self._last_execute_utc: dt.datetime | None = None
         self._last_execute_monotonic: float | None = None
@@ -184,9 +201,19 @@ class MeshCapability:
     def _get_action_version(self) -> int:
         """Calculate the action version to use."""
 
+        self._is_fallback_action = False
+        self._is_fallback_service = False
+
+        service_versions = list(self.service_versions)
+        if service_versions:
+            minimum_service_version = min(item.service_version for item in self.action_definition.version_map)
+            self._supported = max(service_versions) >= minimum_service_version
+        else:
+            self._supported = None
+
         ret: int = 1
 
-        required_service_version: int = max(self.service_versions) if self.service_versions else 1
+        required_service_version: int = max(service_versions) if service_versions else 1
         latest_service_version: ActionVersionMap = max(
             (item for item in self._action_definition.version_map if item.service_version <= required_service_version),
             key=lambda item: item.service_version,
@@ -194,7 +221,7 @@ class MeshCapability:
         )
 
         # the service we're using is a fallback because we don't have the required on available.
-        if latest_service_version.service_version < required_service_version:
+        if self._supported is not False and latest_service_version.service_version < required_service_version:
             self._is_fallback_service = True
 
         actual_version: int = (
@@ -429,6 +456,12 @@ class MeshCapability:
         """
 
         return self._is_fallback_service
+
+    @property
+    def supported(self) -> bool | None:
+        """Return whether the advertised service versions support this capability."""
+
+        return self._supported
 
     @property
     def is_valid(self) -> bool | None:
@@ -710,10 +743,10 @@ class MeshSnapshot(MeshSerialiser):
         """Find a mesh capability without raising an exception.
 
         :param capability: The capability to look up.
-        :return: The matching MeshCapability, or None if it is not available or invalid.
+        :return: The matching supported MeshCapability, or None if it is unavailable or invalid.
         """
         cap = self._capabilities.get(capability)
-        return cap if cap and cap.is_valid is not False else None
+        return cap if cap and cap.supported is not False and cap.is_valid is not False else None
 
     def _require_capability(self, capability: ActionKey, *, attribute_name: str) -> None:
         """Require a mesh capability for a public attribute.
@@ -748,9 +781,9 @@ class MeshSnapshot(MeshSerialiser):
 
     @property
     def capabilities(self) -> tuple[Mapping[str, Any], ...]:
-        """Get the list of capabilities that the Mesh supports.
+        """Get the list of detected capabilities and their support status.
 
-        :return: Tuple of mesh capabilities.
+        :return: Tuple of detected mesh capabilities.
         """
         return tuple(
             MappingProxyType(
@@ -760,6 +793,7 @@ class MeshSnapshot(MeshSerialiser):
                     "can_run": cap.can_run,
                     "fallback_action": cap.is_fallback_action,
                     "fallback_service": cap.is_fallback_service,
+                    "supported": cap.supported,
                     "is_valid": cap.is_valid,
                     "last_executed_utc": cap.last_execute_utc.isoformat() if cap.last_execute_utc else None,
                     "rate_limit_secs": cap.action_definition.rate_limit_secs,
@@ -1807,12 +1841,16 @@ class Mesh:
         """Find a mesh capability without raising an exception.
 
         :param capability: The capability to look up.
-        :return: The matching MeshCapability, or None if it is not available.
+        :return: The matching supported MeshCapability, or None if it is unavailable.
         """
 
         ret: MeshCapability | None = None
         if (capability_value := self._capabilities.get(capability)) is not None:
-            ret = capability_value if capability_value.is_valid is not False else None
+            ret = (
+                capability_value
+                if capability_value.supported is not False and capability_value.is_valid is not False
+                else None
+            )
 
         return ret
 
@@ -2054,7 +2092,7 @@ class Mesh:
         node: list[MeshCapability] = []
 
         for cap in capabilities:
-            if cap.is_valid is False:
+            if cap.supported is False or cap.is_valid is False:
                 continue
             if ActionScope.DEVICE in cap.action_definition.scope:
                 device.append(cap)
@@ -3010,10 +3048,10 @@ class Mesh:
 
         ret: bool = False
         payload: JnapPayloadSingle = {}
-        cap: MeshCapability | None = self._find_capability("GET_PASSWORD_AUTH_STATUS")
-        _LOGGER_VERBOSE.debug("cap: %s, ignore_boundary_check: %s", cap, ignore_boundary_check)
-        if cap is not None and not ignore_boundary_check:
+        _LOGGER_VERBOSE.debug("ignore_boundary_check: %s", ignore_boundary_check)
+        if not ignore_boundary_check:
             try:
+                cap = self._get_capability("GET_PASSWORD_AUTH_STATUS")
                 resp = await cap.async_execute()
                 if (attempts := resp.get("attemptsRemaining")) is not None and attempts > 0 and attempts <= 2:
                     raise MeshInvalidCredentialsNoRetry(
@@ -3022,7 +3060,7 @@ class Mesh:
                             "delay_time_remaining_secs": resp.get("delayTimeRemaining"),
                         }
                     )
-            except MeshActionUnknown:
+            except ValueError:
                 pass
 
         cap = self._get_capability("CHECK_PASSWORD")
