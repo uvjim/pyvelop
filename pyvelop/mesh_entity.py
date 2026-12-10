@@ -11,9 +11,9 @@ import logging
 import math
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from enum import Enum, IntEnum, StrEnum, auto
+from enum import IntEnum, StrEnum, auto
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, cast, final, overload, override
 
@@ -21,6 +21,7 @@ from .action_registry import ActionKey, Actions
 from .exceptions import MeshException, MeshInvalidInput, MeshTimeoutError
 from .logger import Logger
 from .mesh_attribute import AttributeAction, AttributeAuditEntry, MeshAttribute
+from .serialization import MeshSerialiser
 from .timeouts import wait_until
 
 if TYPE_CHECKING:
@@ -261,56 +262,6 @@ class Weekdays(IntEnum):
     THURSDAY = auto()
     FRIDAY = auto()
     SATURDAY = auto()
-
-
-class MeshSerialiser:
-    """Provides functionality to serialize complex objects and custom classes into formats compatible with JSON serialisation."""
-
-    _EXPORT_PROPERTIES: tuple[str, ...] = ()
-
-    def _serialise(self, value: Any, *, include_audit: bool = False) -> Any:
-        """Recursively transforms objects into types that can be serialized by `json.dump` or `json.dumps`.
-
-        :param value: The object or value to be serialized.
-        :param include_audit: Whether to include audit-related metadata during serialisation of objects that support it.
-        :return: A JSON-serialisable representation of the input value.
-        """
-
-        if isinstance(value, Enum):
-            return self._serialise(value.value, include_audit=include_audit)
-
-        if value is None or isinstance(value, (bool, int, float, str)):
-            return value
-
-        if hasattr(value, "to_dict"):
-            return value.to_dict(include_audit=include_audit)
-
-        if isinstance(value, Mapping):
-            return {k: self._serialise(v) for k, v in value.items()}
-
-        if isinstance(value, Iterable):
-            return [self._serialise(i) for i in value]
-
-        if isinstance(value, dt.datetime):
-            return value.isoformat()
-
-        return value.__repr__
-
-    def to_dict(self, *, include_audit: bool = False) -> dict[str, Any]:
-        """Serialises the current instance into a dictionary based on the defined export properties.
-
-        :param include_audit: Whether to include audit-related metadata in the serialised properties.
-        :return: A dictionary containing the serialised values of all properties listed in `_EXPORT_PROPERTIES`.
-        """
-
-        result = {}
-        for prop in self._EXPORT_PROPERTIES:
-            try:
-                val = getattr(self, prop)
-                result[prop] = self._serialise(val, include_audit=include_audit)
-            except AttributeError:
-                continue
-        return result
 
 
 @dataclass(frozen=True, slots=True)
