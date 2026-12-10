@@ -429,6 +429,7 @@ Actions: ActionRegistry = ActionRegistry(
             "http://linksys.com/jnap/core/GetAdminPasswordAuthStatus",
             "http://linksys.com/jnap/core/Core",
             requires_auth=False,
+            version_map=(ActionVersionMap(action_version=1, service_version=7),),
         ),
         ActionDefinition(
             "GET_SCHEDULED_REBOOT_SETTINGS",
